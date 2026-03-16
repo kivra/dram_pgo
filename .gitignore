@@ -1,0 +1,32 @@
+# Compiled files
+*.beam
+*.app
+ebin/
+_build/
+*dump
+
+# Lock files
+rebar.lock
+
+# Temporary files
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor files
+.idea/
+.vscode/
+.claude/
+*.iml
+
+# Test artifacts
+.eunit/
+logs/
+
+# Coverage
+.cover/
+cover/

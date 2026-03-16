@@ -1,0 +1,19 @@
+services:
+  #-- Postgres ----------------------------------------------------------------
+  postgres:
+    image: postgres:16.10@sha256:66a5efb5677ffac1037774a0e141fd3a4c035c9c0c0e624c9cc980dfa10f45e5
+    hostname: localhost
+    ports:
+      - "5432:5432"
+    volumes:
+      - ${PWD}/sql:/docker-entrypoint-initdb.d
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: dram_test
+    healthcheck:
+      test: ["CMD-SHELL", "sh -c 'pg_isready -U postgres'"]
+      interval: 2s
+      timeout: 3s
+      retries: 5
+      start_period: 5s

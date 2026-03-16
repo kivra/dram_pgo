@@ -1,0 +1,197 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/**'
+      - '!.github/workflows/release.yml'
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  release:
+    name: Create Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Erlang/OTP
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: '28.3.1'
+          rebar3-version: '3.26.0'
+
+      - name: Get latest tag and determine bump type
+        id: version
+        run: |
+          # Get the latest tag
+          LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
+          echo "latest_tag=$LATEST_TAG" >> $GITHUB_OUTPUT
+
+          # Remove 'v' prefix
+          CURRENT_VERSION=${LATEST_TAG#v}
+          echo "current_version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
+
+          # Parse version components
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_VERSION"
+
+          # Determine bump type from PR labels or commit messages
+          # Check the most recent commit message for conventional commit prefixes
+          COMMIT_MSG=$(git log -1 --pretty=%B)
+
+          if echo "$COMMIT_MSG" | grep -qiE '^(feat!|fix!|BREAKING CHANGE:|breaking:)'; then
+            BUMP_TYPE="major"
+          elif echo "$COMMIT_MSG" | grep -qiE '^feat[\(:]'; then
+            BUMP_TYPE="minor"
+          else
+            BUMP_TYPE="patch"
+          fi
+
+          echo "bump_type=$BUMP_TYPE" >> $GITHUB_OUTPUT
+
+          # Calculate new version
+          if [ "$BUMP_TYPE" = "major" ]; then
+            NEW_VERSION="$((MAJOR + 1)).0.0"
+          elif [ "$BUMP_TYPE" = "minor" ]; then
+            NEW_VERSION="${MAJOR}.$((MINOR + 1)).0"
+          else
+            NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          fi
+
+          echo "new_version=$NEW_VERSION" >> $GITHUB_OUTPUT
+          echo "new_tag=v$NEW_VERSION" >> $GITHUB_OUTPUT
+
+      - name: Check if new version needed
+        id: check_release
+        run: |
+          if [ "${{ steps.version.outputs.current_version }}" = "${{ steps.version.outputs.new_version }}" ]; then
+            echo "needed=false" >> $GITHUB_OUTPUT
+            echo "Version hasn't changed, skipping release"
+          else
+            echo "needed=true" >> $GITHUB_OUTPUT
+            echo "Creating release: ${{ steps.version.outputs.current_version }} -> ${{ steps.version.outputs.new_version }}"
+          fi
+
+      - name: Update version in app.src
+        if: steps.check_release.outputs.needed == 'true'
+        run: |
+          sed -i 's/{vsn, "[0-9]\+\.[0-9]\+\.[0-9]\+"}}/{vsn, "${{ steps.version.outputs.new_version }}"}/' src/dram.app.src
+
+          # Verify the change
+          grep '{vsn,' src/dram.app.src
+
+      - name: Generate release notes
+        if: steps.check_release.outputs.needed == 'true'
+        id: release_notes
+        run: |
+          LAST_TAG="${{ steps.version.outputs.latest_tag }}"
+          NEW_TAG="${{ steps.version.outputs.new_tag }}"
+
+          # Get commits since last tag
+          if [ "$LAST_TAG" = "v0.0.0" ]; then
+            COMMITS=$(git log --pretty=format:"- %s (%h)" --no-merges)
+          else
+            COMMITS=$(git log ${LAST_TAG}..HEAD --pretty=format:"- %s (%h)" --no-merges)
+          fi
+
+          # Categorize commits
+          FEATURES=$(echo "$COMMITS" | grep -iE "^- (feat|feature)" || echo "")
+          FIXES=$(echo "$COMMITS" | grep -iE "^- (fix|bugfix)" || echo "")
+          BREAKING=$(echo "$COMMITS" | grep -iE "^- .*!" || echo "")
+          OTHERS=$(echo "$COMMITS" | grep -viE "^- (feat|feature|fix|bugfix)" || echo "")
+
+          # Create release notes
+          cat > release_notes.md <<'EOF'
+          # Dram ${{ steps.version.outputs.new_version }}
+
+          An Erlang job queue using PostgreSQL, inspired by Oban.
+
+          ## What's Changed
+          EOF
+
+          if [ -n "$BREAKING" ]; then
+            echo "" >> release_notes.md
+            echo "### ⚠️ Breaking Changes" >> release_notes.md
+            echo "$BREAKING" >> release_notes.md
+          fi
+
+          if [ -n "$FEATURES" ]; then
+            echo "" >> release_notes.md
+            echo "### ✨ Features" >> release_notes.md
+            echo "$FEATURES" >> release_notes.md
+          fi
+
+          if [ -n "$FIXES" ]; then
+            echo "" >> release_notes.md
+            echo "### 🐛 Bug Fixes" >> release_notes.md
+            echo "$FIXES" >> release_notes.md
+          fi
+
+          if [ -n "$OTHERS" ]; then
+            echo "" >> release_notes.md
+            echo "### 📝 Other Changes" >> release_notes.md
+            echo "$OTHERS" >> release_notes.md
+          fi
+
+          cat >> release_notes.md <<'EOF'
+
+          ## Installation
+
+          Add to your `rebar.config`:
+
+          ```erlang
+          {deps, [
+              {dram, {git, "https://github.com/${{ github.repository }}.git", {tag, "${{ steps.version.outputs.new_tag }}"}}}
+          ]}.
+          ```
+
+          Or use the latest from main:
+
+          ```erlang
+          {deps, [
+              {dram, {git, "https://github.com/${{ github.repository }}.git", {branch, "main"}}}
+          ]}.
+          ```
+          EOF
+
+          if [ "$LAST_TAG" != "v0.0.0" ]; then
+            echo "" >> release_notes.md
+            echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${LAST_TAG}...${NEW_TAG}" >> release_notes.md
+          fi
+
+      - name: Commit version bump
+        if: steps.check_release.outputs.needed == 'true'
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add src/dram.app.src
+          git commit -m "chore: bump version to ${{ steps.version.outputs.new_version }} [skip ci]"
+          git push
+
+      - name: Create Release
+        if: steps.check_release.outputs.needed == 'true'
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: ${{ steps.version.outputs.new_tag }}
+          name: Release ${{ steps.version.outputs.new_version }}
+          body_path: release_notes.md
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Skip release
+        if: steps.check_release.outputs.needed == 'false'
+        run: |
+          echo "No version change detected, skipping release creation"

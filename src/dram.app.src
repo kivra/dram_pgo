@@ -1,0 +1,11 @@
+{application, dram, [
+    {description, "Erlang job queue using PostgreSQL"},
+    {vsn, "0.1.0"},
+    {registered, [dram_sup]},
+    {mod, {dram_app, []}},
+    {applications, [kernel, stdlib, pgo]},
+    {env, []},
+    {modules, []},
+    {licenses, ["Apache-2.0"]},
+    {links, []}
+]}.
